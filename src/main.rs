@@ -2,37 +2,19 @@ mod components;
 mod server_talk;
 mod tui;
 
-use components::app::{
-    App,
-    run_app,
-};
-use ratatui::{
-    prelude::CrosstermBackend,
-    Terminal,
-};
+use components::app::{run_app, App};
 use crossterm::{
+    event::{DisableBracketedPaste, EnableBracketedPaste},
     execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen}
 };
-use std::{
-    io,
-    io::Result,
-};
-use server_talk::session::Session;
+use std::io;
 
-
-fn main() -> Result<()>{
-    ratatui::init();
-    let mut stderr = io::stderr();
-    execute!(stderr, EnterAlternateScreen)?;
-
-    // core
-    let backend = CrosstermBackend::new(stderr);
-    let mut terminal = Terminal::new(backend)?;
-    let mut app = App::new();
-    let _res = run_app(&mut terminal, &mut app);
-
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+fn main() -> io::Result<()> {
+    let mut app = App::new()?;
+    let mut terminal = ratatui::init();
+    let _ = execute!(io::stdout(), EnableBracketedPaste);
+    let result = run_app(&mut terminal, &mut app);
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::restore();
-    Ok(())
+    result
 }

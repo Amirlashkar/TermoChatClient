@@ -1,24 +1,43 @@
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
+    Welcome,
     Main,
-    FormChoose,
     Form,
+    Confirm,
+    Invite,
+    Help,
 }
 
-pub enum Forms {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
     SignUp,
-    SignIn,
-    RoomCreator,
-    RoomEdit,
-    Typing,
+    Login,
+    Create,
+    Rename,
+    Username,
+    Password,
+    Join,
+    Find,
 }
 
-pub enum Block {
-    Rooms,
-    Chat,
-    Typing,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub name: String,
+    pub hash: String,
+    pub public: bool,
 }
 
-pub enum Modes {
-    Normal,
-    Insert,
+pub struct Message {
+    pub time: String,
+    pub author: String,
+    pub body: String,
+    pub mine: bool,
+}
+
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+        .collect()
 }

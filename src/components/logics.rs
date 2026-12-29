@@ -1,165 +1,104 @@
-use super::forms::Form;
-use super::states::{Block, Modes, Screen, Forms};
-use super::app::{
-    App,
-    hover_over,
+use super::{
+    app::App,
+    states::{Kind, Screen},
 };
+use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::io;
+pub fn paste(app: &mut App, text: &str) {
+    if app.pending.is_some() {
+        return;
+    }
+    match app.screen {
+        Screen::Main if app.typing => app.draft.insert(text, true),
+        Screen::Form if !app.form.toggle() => app.form.fields[app.form.index].insert(text, false),
+        _ => {}
+    }
+}
 
-
-pub fn key_bindings(app: &mut App, e: KeyEvent) -> io::Result<()> {
-    match app.mode {
-        Modes::Normal => {
-
-            match e.code {
-                KeyCode::Char('q')  => {
-                    app.exit = true;
-                },
+pub fn key_bindings(app: &mut App, key: KeyEvent) {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl && key.code == Char('c') {
+        app.exit = true;
+        return;
+    }
+    if key.code == F(2) {
+        app.theme = (app.theme + 1) % 3;
+        return;
+    }
+    if app.pending.is_some() {
+        return;
+    }
+    match app.screen {
+        Screen::Welcome => match key.code {
+            Up | Down | Tab | BackTab => app.welcome = 1 - app.welcome,
+            Enter => app.open(if app.welcome == 0 {
+                Kind::Login
+            } else {
+                Kind::SignUp
+            }),
+            Char('l') => app.open(Kind::Login),
+            Char('s') => app.open(Kind::SignUp),
+            Esc | Char('q') => app.exit = true,
+            _ => {}
+        },
+        Screen::Confirm => match key.code {
+            Char('y') | Char('Y') => app.delete(),
+            Esc | Char('n') | Char('N') => app.back(),
+            _ => {}
+        },
+        Screen::Invite | Screen::Help => match key.code {
+            Esc | Enter | Char('?') => app.back(),
+            _ => {}
+        },
+        Screen::Form => {
+            let count = app.form.fields.len();
+            match key.code {
+                Esc => app.back(),
+                Tab | Down => app.form.index = (app.form.index + 1) % count,
+                BackTab | Up => app.form.index = (app.form.index + count - 1) % count,
+                Enter if app.form.index + 1 < count => app.form.index += 1,
+                Enter => app.submit(),
+                Char(' ') | Right | Left if app.form.toggle() => app.form.public = !app.form.public,
+                _ if !app.form.toggle() => app.form.fields[app.form.index].key(key),
                 _ => {}
             }
-
-            match app.selected_screen {
-                Screen::Main => {
-                    match e.code {
-
-                        KeyCode::Tab => {
-                            match app.selected_block {
-                                Block::Rooms  => {app.selected_block = Block::Chat},
-                                Block::Chat   => {app.selected_block = Block::Typing},
-                                Block::Typing => {app.selected_block = Block::Rooms},
-                            }
-                        },
-
-                        KeyCode::BackTab => {
-                            match app.selected_block {
-                                Block::Rooms  => {app.selected_block = Block::Typing},
-                                Block::Chat   => {app.selected_block = Block::Rooms},
-                                Block::Typing => {app.selected_block = Block::Chat},
-                            }
-                        },
-
-                        KeyCode::Enter => match app.selected_block {
-                            Block::Typing => {
-                                app.mode = Modes::Insert;
-                                app.set_curser();
-                            },
-                            Block::Rooms => {
-                                app.enter_room();
-                            }
-                            _ => {}
-                        },
-
-                        _ => {}
-                    }
-
-                    match app.selected_block {
-                        Block::Rooms => match e.code {
-                            KeyCode::Up        => {
-                                hover_over(app.room_names.len() - 1, &mut app.room_index, false);
-                            },
-                            KeyCode::Down      => {
-                                hover_over(app.room_names.len() - 1, &mut app.room_index, true);
-                            },
-                            KeyCode::Char('c') => {
-                                app.selected_screen = Screen::Form;
-                                app.form = Form::new(Some(Forms::RoomCreator), Some(2), None);
-                            },
-                            KeyCode::Char('e') => {
-                                app.selected_screen = Screen::Form;
-                                app.form = Form::new(Some(Forms::RoomEdit), Some(2), None);
-                            },
-                            _ => {}
-                        },
-                        _ => {},
-                    }
-                },
-
-                Screen::Form => match e.code {
-                    KeyCode::Tab => {
-                        hover_over(app.form.inputs.len() - 1, &mut app.form.selected_input, false);
-                    },
-
-                    KeyCode::BackTab => {
-                        hover_over(app.form.inputs.len() - 1, &mut app.form.selected_input, true);
-                    },
-
-                    KeyCode::Enter => match app.form.kind {
-                        Forms::RoomCreator | Forms::RoomEdit => {
-                            app.toggle_form_bool();
-                        },
-                        _ => {
-                            app.mode = Modes::Insert;
-                            app.set_curser();
-                        },
-                    },
-
-                    KeyCode::Char(' ') => {
-                        app.submit_form();
-                    },
-
-                    _ => {},
-                },
-
-                Screen::FormChoose => match e.code {
-                    KeyCode::Up => {
-                        hover_over(app.form.options.len() - 1, &mut app.form.selected_input, false);
-                    },
-
-                    KeyCode::Down => {
-                        hover_over(app.form.options.len() - 1, &mut app.form.selected_input, true);
-                    },
-
-                    KeyCode::Enter => {
-                        app.jump2form();
-                    },
-
-                    _ => {},
-                },
-            }
-        },
-
-        Modes::Insert => {
-            match e.modifiers {
-
-                KeyModifiers::CONTROL => {
-                    match e.code {
-                        KeyCode::Char('w')       => app.delete_word(),
-                        _ => {}
-                    }
-                },
-
-                KeyModifiers::SHIFT => {
-                    match e.code {
-                        KeyCode::Right           => app.foreword(),
-                        KeyCode::Left            => app.backword(),
-
-                        // Allow uppercase letters to happen
-                        KeyCode::Char(to_insert) => app.insert_char(to_insert),
-                        _ => {}
-                    }
-                },
-
-                _ => {
-                    match e.code {
-                        KeyCode::Char(to_insert) => app.insert_char(to_insert),
-                        KeyCode::Right           => app.move_cursor_right(),
-                        KeyCode::Left            => app.move_cursor_left(),
-                        KeyCode::Up              => app.go_top_line(),
-                        KeyCode::Down            => app.go_bottom_line(),
-                        KeyCode::Backspace       => app.delete_char(),
-                        KeyCode::Esc             => app.mode = Modes::Normal,
-                        KeyCode::Enter           => {
-                            app.send_message();
-                            app.submit_message();
-                        },
-                        _ => {}
-                    }
+        }
+        Screen::Main => {
+            let count = app.rooms.len();
+            match key.code {
+                PageUp => app.scroll = (app.scroll + 5).min(app.scroll_max),
+                PageDown => app.scroll = app.scroll.saturating_sub(5),
+                Esc | Tab | BackTab if app.typing => app.typing = false,
+                Enter if app.typing && key.modifiers.contains(KeyModifiers::ALT) => {
+                    app.draft.insert("\n", true)
                 }
-
+                Char('n') if app.typing && ctrl => app.draft.insert("\n", true),
+                Enter if app.typing => app.send(),
+                _ if app.typing => app.draft.key(key),
+                Tab | BackTab if app.socket.is_some() => app.typing = true,
+                Esc if app.active.is_some() => app.leave(),
+                Up if count > 0 => app.selected = (app.selected + count - 1) % count,
+                Down if count > 0 => app.selected = (app.selected + 1) % count,
+                Home => app.selected = 0,
+                End => app.selected = count.saturating_sub(1),
+                Enter => app.join(),
+                Char('q') => app.exit = true,
+                Char('r') => {
+                    app.note("");
+                    app.refresh();
+                }
+                Char('c') => app.open(Kind::Create),
+                Char('e') if count > 0 => app.open(Kind::Rename),
+                Char('d') if count > 0 => app.screen = Screen::Confirm,
+                Char('i') if count > 0 => app.screen = Screen::Invite,
+                Char('j') => app.open(Kind::Join),
+                Char('/') => app.open(Kind::Find),
+                Char('u') => app.open(Kind::Username),
+                Char('p') => app.open(Kind::Password),
+                Char('o') => app.logout(),
+                Char('?') | F(1) => app.screen = Screen::Help,
+                _ => {}
             }
         }
     }
-    Ok(())
 }
