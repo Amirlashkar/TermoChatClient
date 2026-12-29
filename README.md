@@ -17,7 +17,7 @@ No client configuration is required for `http://127.0.0.1:8000`. Use a UTF-8 ter
 
 ## Termux on Android
 
-Keep the source in your Termux home directory. Install the Rust toolchain, build dependencies and FriBidi. Run `termux-setup-storage` once if you want to send files from Android shared storage.
+Keep the source in your Termux home directory. Install the Rust toolchain, build dependencies and FriBidi. Run `termux-setup-storage` once and grant access to Android shared storage before sending or downloading attachments.
 
 ```bash
 pkg install rust clang make pkg-config openssl fribidi termux-tools
@@ -45,7 +45,7 @@ Update the server first, join a room and wait for **LIVE**. Type commands in the
 | `/send ~/Movies/Short clip.mp4` | Upload a video from a Mac |
 | `/media` | Show up to 20 recent attachments, including ones sent while you were away |
 | `/media 42` | Show files older than ID 42 |
-| `/download 42` | Save a copy locally |
+| `/download 42` | Save a copy locally; on Android, also request the viewer |
 | `/open 42` | Download a new copy and ask the device viewer to open it |
 | `/cancel` | Stop the local transfer. A completed server upload remains available. |
 | `/help` | Show commands |
@@ -55,7 +55,9 @@ Attachment cards show the server ID, name, size, date and commands. The status b
 
 The supported formats are JPEG, PNG, GIF, WebP, MP4, QuickTime MOV and WebM. Limits are **32 MiB per file** and **256 MiB per room**. All connected participants can browse previous uploads. Files remain on the server after a room rename and are removed when the room is deleted.
 
-Downloads go to `~/TermoChatDownloads` by default. To use Android's Downloads folder, set `TERMO_DOWNLOAD_DIR=~/storage/downloads/TermoChat` in the client configuration after granting storage permission. Saved names use the ID and detected type, with a suffix for duplicates. The viewer command is `termux-open` on Android, `open` on macOS and `xdg-open` on Linux. Incoming files never open automatically.
+On Android/Termux, both `/download ID` and `/open ID` save a new copy to `~/storage/downloads/TermoChat/` (File Manager → Internal Storage → Download → TermoChat) and request the media viewer through `/system/bin/am start` with an encoded file URI and the appropriate MIME type. No `termux-open` is used. Grant storage access with `termux-setup-storage` first. The Android destination is always shared Downloads, even if `TERMO_DOWNLOAD_DIR` is set. The client prints the actual saved path in chat and preserves the file if the viewer fails. Android may still refuse the viewer intent; open the saved copy from File Manager in that case.
+
+On macOS and Linux, downloads go to `~/TermoChatDownloads` by default (override with `TERMO_DOWNLOAD_DIR`). Only `/open` requests the desktop viewer, using `open` on macOS and `xdg-open` on Linux. On every platform, saved names use the ID and detected type, with a suffix for duplicates. Incoming files never open automatically.
 
 ## First conversation
 
@@ -133,4 +135,4 @@ python3 -m venv .venv
 ```
 
 
-To test the media workflow, install FFmpeg and the FriBidi shared library on the test machine. After the steps above, run `.venv/bin/python tests/media_clients.py`. It uses generated test media, compares downloaded bytes, verifies Persian rendering and checks room history after rename. A stand-in viewer records the file path without opening any GUI. This test simulates Termux detection on a Unix terminal.
+To test the media workflow, install FFmpeg and the FriBidi shared library on the test machine. After the steps above, run `.venv/bin/python tests/media_clients.py`. It uses generated test media, compares downloaded bytes, verifies Persian rendering and checks room history after rename. A stand-in Android activity manager records the file URI and MIME arguments for both commands, checks shared storage and simulates a viewer error without opening a GUI. This test simulates Termux detection on a Unix terminal.

@@ -25,14 +25,32 @@ def main():
             subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
                             "testsrc2=size=480x320:rate=30", *opts, str(path)], check=True)
         assert movie.stat().st_size > 256 * 1024
-        # Simulate the Termux opener without launching a GUI in CI.
-        opener = root / "termux-open"
-        opener.write_text('#!/bin/sh\nprintf "%s" "$1" > "$TERMO_DOWNLOAD_DIR/viewer-path"\n')
+        # Simulate Android shared storage and its activity manager on Unix.
+        shared = root / "storage" / "downloads" / "TermoChat"
+        shared.parent.mkdir(parents=True)
+        opener = root / "am"
+        opener.write_text(
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$@" >> "$HOME/viewer-args"\n'
+            'if [ -f "$HOME/viewer-fail" ]; then echo "Error: no viewer"; fi\n'
+        )
         opener.chmod(0o700)
         os.environ["PATH"] = work + os.pathsep + os.environ["PATH"]
+        os.environ["HOME"] = work
         os.environ["TERMUX_VERSION"] = "test"
         os.environ["TERMO_RTL_MODE"] = "auto"
-        a, b = Client(downloads=work), Client(downloads=work)
+        # Android must use shared Downloads even with a desktop override.
+        a, b = Client(downloads=str(root / "ignored")), Client(downloads=str(root / "ignored"))
+        def viewer_calls():
+            log = root / "viewer-args"
+            return log.read_text().splitlines() if log.exists() else []
+
+        def check_launch(path, mime):
+            assert viewer_calls()[-7:] == [
+                "start", "-a", "android.intent.action.VIEW", "-d",
+                path.resolve().as_uri(), "-t", mime,
+            ]
+
         try:
             a.signup("Sender" + tag, "first" + tag)
             b.signup("Reader" + tag, "second" + tag)
@@ -50,22 +68,32 @@ def main():
             paste(a, "پژوهش Termo 123")
             b.wait("پژوهش Termo 123")
             a.wait("\ufeb6\ufeeb\ufeed\ufb8b\ufb58")
-            for path in (photo, movie):
+            for path, mime in ((photo, "image/png"), (movie, "video/mp4")):
+                before = viewer_calls()
                 paste(a, "/send " + str(path))
                 view = b.wait(path.name)
                 file_id = re.findall(r"/download (\d+)", view)[-1]
                 a.wait("Sent #" + file_id)
+                assert viewer_calls() == before  # Incoming media never opens itself.
                 b.send(f"/download {file_id}\r")
                 name = f"termo-{file_id}{path.suffix}"
                 b.wait("Saved " + name)
-                assert path.read_bytes() == (root / name).read_bytes()
+                assert path.read_bytes() == (shared / name).read_bytes()
+                check_launch(shared / name, mime)
             b.send(f"/open {file_id}\r")
             copy = f"termo-{file_id}-1.mp4"
             b.wait("Saved " + copy)
+            check_launch(shared / copy, "video/mp4")
+            assert movie.read_bytes() == (shared / copy).read_bytes()
+            (root / "viewer-fail").touch()
+            b.send(f"/open {file_id}\r")
+            failed_copy = f"termo-{file_id}-2.mp4"
+            b.wait("viewer failed")
+            check_launch(shared / failed_copy, "video/mp4")
+            assert movie.read_bytes() == (shared / failed_copy).read_bytes()
+            assert not (root / "ignored").exists()
             b.send("/media\r")
             b.wait("2 file(s) in this page")
-            assert Path((root / "viewer-path").read_text()) == (root / copy).resolve()
-            assert movie.read_bytes() == (root / copy).read_bytes()
             a.send("\te\x15renamed" + tag + "\r")
             a.wait("Room ready")
             b.wait("OFFLINE")

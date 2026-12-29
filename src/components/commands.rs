@@ -100,12 +100,22 @@ impl App {
                 self.note(format!("Sent #{} · /media for history", m.id));
                 self.attachment(m, true);
             }
-            Ok(Done::Saved(path, open)) => {
+            Ok(Done::Saved(path, viewer)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if open && media::launch(&path).is_err() {
-                    self.fail(format!("Saved {name} · viewer unavailable"));
-                } else {
-                    self.note(format!("Saved {name}"));
+                self.add_message(
+                    &format!("TermoChat: Saved {name}\n{}", path.display()),
+                    false,
+                );
+                match viewer {
+                    Some(Err(error)) => {
+                        self.add_message(
+                            &format!("TermoChat: Viewer failed: {error}"),
+                            false,
+                        );
+                        self.fail(format!("Saved {name} · viewer failed"));
+                    }
+                    Some(Ok(())) => self.note(format!("Saved {name} · viewer requested")),
+                    None => self.note(format!("Saved {name}")),
                 }
             }
             Ok(Done::History(items)) => {

@@ -42,7 +42,7 @@ pub enum Action {
 }
 pub enum Done {
     Posted(Item),
-    Saved(PathBuf, bool),
+    Saved(PathBuf, Option<std::result::Result<(), String>>),
     History(Vec<Item>),
 }
 pub struct Job {
@@ -188,14 +188,17 @@ fn transfer(session: Session, room: String, action: Action, p: Arc<Progress>) ->
                 .filter(|n| (1..=LIMIT).contains(n))
                 .ok_or("Invalid attachment size")?;
             p.total.store(len, Ordering::Relaxed);
-            let dir = env::var("TERMO_DOWNLOAD_DIR")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| path(&s))
-                .unwrap_or_else(|| path("~/TermoChatDownloads"));
-            fs::create_dir_all(&dir)?;
-            let saved = save(&dir.canonicalize()?, id, ext, len, Meter(res, p))?;
-            Ok(Done::Saved(saved, open))
+            let android = is_termux();
+            let dir = download_dir(android)?;
+            let saved = save(&dir, id, ext, len, Meter(res, p.clone()))?;
+            // Both explicit fetch commands open media on Android. Never open
+            // unsolicited WebSocket attachments or cancelled transfers.
+            let viewer = if (open || android) && !p.stopped.load(Ordering::Relaxed) {
+                Some(launch(&saved, android).map_err(|e| e.to_string()))
+            } else {
+                None
+            };
+            Ok(Done::Saved(saved, viewer))
         }
     }
 }
@@ -251,10 +254,90 @@ fn save(dir: &Path, id: u64, ext: &str, len: u64, mut reader: impl Read) -> Resu
     Err("Too many duplicate downloads".into())
 }
 
-pub fn launch(file: &Path) -> io::Result<()> {
-    let viewer = if cfg!(target_os = "android") || env::var_os("TERMUX_VERSION").is_some() {
-        "termux-open"
-    } else if cfg!(target_os = "macos") {
+fn is_termux() -> bool {
+    cfg!(target_os = "android")
+        || env::var_os("TERMUX_VERSION").is_some()
+        || env::var("PREFIX").is_ok_and(|s| s.contains("com.termux"))
+}
+
+fn download_dir(android: bool) -> Result<PathBuf> {
+    let dir = if android {
+        let home = env::var_os("HOME").ok_or("HOME is not set")?;
+        let shared = PathBuf::from(home).join("storage/downloads");
+        // Do not create a private directory that only looks like shared storage.
+        if !fs::metadata(&shared).is_ok_and(|m| m.is_dir()) {
+            return Err("Shared Downloads unavailable. Run termux-setup-storage first.".into());
+        }
+        shared.join("TermoChat")
+    } else {
+        env::var("TERMO_DOWNLOAD_DIR")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(|s| path(&s))
+            .unwrap_or_else(|| path("~/TermoChatDownloads"))
+    };
+    fs::create_dir_all(&dir)?;
+    Ok(dir.canonicalize()?)
+}
+
+fn mime_for_path(file: &Path) -> &'static str {
+    match file.extension().and_then(|s| s.to_str()) {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("mp4") => "video/mp4",
+        Some("mov") => "video/quicktime",
+        Some("webm") => "video/webm",
+        _ => "application/octet-stream",
+    }
+}
+
+fn file_uri(file: &Path) -> String {
+    let mut uri = String::from("file://");
+    for b in file.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
+}
+
+fn launch(file: &Path, android: bool) -> io::Result<()> {
+    if android {
+        // Use the canonical shared-storage path, never Termux's private path.
+        let uri = file_uri(file);
+        let am = if cfg!(target_os = "android") {
+            "/system/bin/am"
+        } else {
+            "am" // Enables the simulated Termux integration test on Unix.
+        };
+        let output = Command::new(am)
+            .args(["start", "-a", "android.intent.action.VIEW", "-d"])
+            .arg(uri)
+            .args(["-t", mime_for_path(file)])
+            .stdin(Stdio::null())
+            .output()?;
+        let details = format!(
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let lower = details.to_ascii_lowercase();
+        if !output.status.success()
+            || lower.contains("error:")
+            || lower.contains("exception")
+            || lower.contains("permission denial")
+            || lower.contains("unable to resolve")
+        {
+            return Err(io::Error::other(details.trim().to_owned()));
+        }
+        return Ok(());
+    }
+
+    let viewer = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
@@ -274,6 +357,17 @@ pub fn launch(file: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn android_uri_encodes_path_and_mime() {
+        let file = Path::new("/sdcard/Download/TermoChat/photo #1.png");
+        assert_eq!(
+            file_uri(file),
+            "file:///sdcard/Download/TermoChat/photo%20%231.png"
+        );
+        assert_eq!(mime_for_path(file), "image/png");
+        assert_eq!(mime_for_path(Path::new("clip.mp4")), "video/mp4");
+    }
+
     #[test]
     fn download_cannot_overwrite_and_cleans_failed_copy() {
         let dir = env::temp_dir().join(format!("termo-{}-test", std::process::id()));
