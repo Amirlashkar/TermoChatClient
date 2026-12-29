@@ -72,7 +72,20 @@ impl Editor {
                 .map(str::len)
                 .sum::<usize>();
     }
-    pub fn key(&mut self, key: KeyEvent) {
+    pub fn key(&mut self, key: KeyEvent, mode: crate::rtl::Mode) {
+        if key.modifiers.is_empty() && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            let start = self.text[..self.cursor]
+                .rfind(char::from(10))
+                .map_or(0, |i| i + 1);
+            let line = self.text[start..]
+                .split(char::from(10))
+                .next()
+                .unwrap_or_default();
+            if let Some(v) = mode.visual(line) {
+                self.cursor = start + v.step(self.cursor - start, key.code == KeyCode::Right);
+                return;
+            }
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let word = ctrl
             || key

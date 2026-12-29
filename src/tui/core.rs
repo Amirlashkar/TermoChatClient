@@ -100,7 +100,7 @@ pub fn draw_ui(f: &mut Frame, app: &mut App) {
     f.render_widget(Block::new().bg(PANEL), top);
     let mut brand = vec![badge(" ◈ TERMO ", t.key), badge(" CHAT ", t.alt)];
     if top.width >= 65 && !app.session.username.is_empty() {
-        brand.push(format!("  @{}", app.session.username).fg(TEXT));
+        brand.push(format!("  @{}", app.rtl.text(&app.session.username)).fg(TEXT));
     }
     f.render_widget(
         Line::from(brand),
@@ -137,8 +137,8 @@ pub fn draw_ui(f: &mut Frame, app: &mut App) {
         Screen::Main => {
             main_screen(f, body, app, t);
             match (app.typing, area.width >= 70) {
-                (true, true) => "Enter Send    Ctrl+N New line    PgUp/PgDn History    Esc Rooms",
-                (true, false) => "Enter Send   ^N New line   Esc Rooms",
+                (true, true) => "Enter Send   Ctrl+N New line   /send File   /help   Esc Rooms",
+                (true, false) => "Enter Send  /help  /send File  Esc Rooms",
                 (false, true) => {
                     "↑↓ Select    Enter Join    c Create    j Invite    ? Help    q Quit"
                 }
@@ -152,7 +152,13 @@ pub fn draw_ui(f: &mut Frame, app: &mut App) {
         Screen::Confirm => {
             let a = center(body, 54, 7);
             f.render_widget(panel("Delete room?".into(), WARN), a);
-            middle(f, inset(a, 2), 2, &app.rooms[app.selected].name, TEXT);
+            middle(
+                f,
+                inset(a, 2),
+                2,
+                &app.rtl.text(&app.rooms[app.selected].name),
+                TEXT,
+            );
             middle(f, a, 4, "Everyone in this room will disconnect.", DIM);
             "y Delete    n / Esc Cancel"
         }
@@ -160,7 +166,7 @@ pub fn draw_ui(f: &mut Frame, app: &mut App) {
             let a = center(body, 74, 10);
             f.render_widget(panel("Room invite".into(), t.key), a);
             let room = &app.rooms[app.selected];
-            middle(f, inset(a, 2), 1, &room.name, t.alt);
+            middle(f, inset(a, 2), 1, &app.rtl.text(&room.name), t.alt);
             middle(f, a, 3, "Join with j and this room ID", DIM);
             let id = inset(a, 2);
             for (i, chunk) in room.hash.as_bytes().chunks(id.width as usize).enumerate() {
@@ -185,6 +191,8 @@ pub fn draw_ui(f: &mut Frame, app: &mut App) {
             &format!("{}  Contacting server", spinner[tick % 10]),
             t.alt,
         );
+    } else if let Some(job) = &app.transfer {
+        middle(f, status, 0, &job.status(), t.alt);
     } else if app.status.is_empty() && app.screen == Screen::Welcome {
         middle(f, status, 0, &app.session.host, DIM);
     } else {
@@ -192,7 +200,7 @@ pub fn draw_ui(f: &mut Frame, app: &mut App) {
             f,
             inset(status, 1),
             0,
-            &app.status,
+            &app.rtl.text(&app.status),
             if app.error { WARN } else { t.key },
         );
     }
@@ -275,7 +283,7 @@ fn form(f: &mut Frame, body: Rect, app: &App, t: Theme) {
             };
             f.render_widget(Line::from(mode).fg(t.key).bold(), input);
         } else {
-            editor(f, input, field, form.hidden(i), selected);
+            editor(f, input, field, form.hidden(i), selected, app.rtl);
         }
     }
     let hint = match form.kind {
@@ -289,9 +297,19 @@ fn form(f: &mut Frame, body: Rect, app: &App, t: Theme) {
 }
 
 // Scroll the field by display cells, keeping whole grapheme clusters visible.
-fn editor(f: &mut Frame, a: Rect, e: &Editor, hidden: bool, focused: bool) {
+fn editor(f: &mut Frame, a: Rect, e: &Editor, hidden: bool, focused: bool, mode: crate::rtl::Mode) {
     let before = e.text[..e.cursor].rsplit('\n').next().unwrap_or("");
     let after = e.text[e.cursor..].split('\n').next().unwrap_or("");
+    if !hidden {
+        if let Some(v) = mode.visual(&format!("{before}{after}")) {
+            let (line, x) = v.viewport(before.len(), a.width as usize);
+            f.render_widget(Line::from(line).fg(TEXT), a);
+            if focused {
+                f.set_cursor_position((a.x + x as u16, a.y));
+            }
+            return;
+        }
+    }
     let mut col = 0;
     let mut start = before.len();
     for (i, g) in before.grapheme_indices(true).rev() {
@@ -376,7 +394,7 @@ fn main_screen(f: &mut Frame, body: Rect, app: &mut App, t: Theme) {
                 } else {
                     "◆"
                 };
-                ListItem::new(format!(" {mark} {}", r.name))
+                ListItem::new(format!(" {mark} {}", app.rtl.text(&r.name)))
             });
             let style = if app.typing {
                 Style::new().bg(LINE).fg(TEXT)
@@ -409,10 +427,10 @@ fn main_screen(f: &mut Frame, body: Rect, app: &mut App, t: Theme) {
         Constraint::Length(2 + lines.len().min(4) as u16),
     ])
     .areas(right);
-    let title = app
-        .active
-        .as_ref()
-        .map_or_else(|| "Lobby".into(), |r| format!("# {}", r.name));
+    let title = app.active.as_ref().map_or_else(
+        || "Lobby".into(),
+        |r| format!("# {}", app.rtl.text(&r.name)),
+    );
     let block = panel(title, if app.active.is_some() { t.alt } else { LINE });
     let inner = inset(block.inner(log), 1);
     f.render_widget(block, log);
@@ -432,16 +450,55 @@ fn main_screen(f: &mut Frame, body: Rect, app: &mut App, t: Theme) {
             let c = if msg.mine { t.key } else { t.alt };
             rows.push(Line::from(vec![
                 format!("{}  ", msg.time).fg(DIM),
-                msg.author.as_str().fg(c).bold(),
+                app.rtl.text(&msg.author).fg(c).bold(),
                 if msg.mine {
                     "  you".fg(DIM)
                 } else {
                     Span::raw("")
                 },
             ]));
+            if let Some(item) = &msg.attachment {
+                let kind = if item.mime.starts_with("video/") {
+                    " VIDEO "
+                } else {
+                    " IMAGE "
+                };
+                let size = if item.size >= 1048576 {
+                    format!("{:.1} MiB", item.size as f64 / 1048576.0)
+                } else {
+                    format!("{} KiB", item.size.div_ceil(1024))
+                };
+                let date = item.created.get(..10).unwrap_or("");
+                rows.push(Line::from(vec![
+                    badge(kind, c),
+                    format!(" #{}  {size}  {date}", item.id).fg(TEXT),
+                ]));
+                let filename = crate::components::states::clean(&item.name);
+                for part in wrap(&filename, inner.width as usize - 2) {
+                    rows.push(Line::from(vec!["│ ".fg(c), app.rtl.text(part).fg(TEXT)]));
+                }
+                rows.push(
+                    Line::from(format!("  /open {}   /download {}", item.id, item.id)).fg(t.key),
+                );
+                rows.push(Line::default());
+                continue;
+            }
             for line in msg.body.split('\n') {
                 for part in wrap(line, inner.width as usize - 2) {
-                    rows.push(Line::from(vec!["│ ".fg(c), part.fg(TEXT)]));
+                    if let Some(v) = app.rtl.visual(part) {
+                        let space = if v.rtl {
+                            (inner.width as usize - 2).saturating_sub(v.text.width())
+                        } else {
+                            0
+                        };
+                        rows.push(Line::from(vec![
+                            "│ ".fg(c),
+                            " ".repeat(space).into(),
+                            v.text.fg(TEXT),
+                        ]));
+                    } else {
+                        rows.push(Line::from(vec!["│ ".fg(c), part.fg(TEXT)]));
+                    }
                 }
             }
             rows.push(Line::default());
@@ -488,28 +545,39 @@ fn main_screen(f: &mut Frame, body: Rect, app: &mut App, t: Theme) {
                 let hint = if app.active.is_none() {
                     "Join a room first"
                 } else {
-                    "Say hello…"
+                    "Say hello…  /help for commands"
                 };
                 f.render_widget(Line::from(hint).fg(DIM), r);
             }
-            editor(f, r, &app.draft, false, editing);
+            editor(f, r, &app.draft, false, editing, app.rtl);
         } else {
-            f.render_widget(Line::from(*text).fg(DIM), r);
+            f.render_widget(Line::from(app.rtl.text(text)).fg(DIM), r);
         }
     }
 }
 
+// Prefer breaking at spaces so letters in Persian words are shaped together.
 fn wrap(s: &str, width: usize) -> Vec<&str> {
     let mut parts = vec![];
     let (mut start, mut cells) = (0, 0);
+    let mut boundary = None;
     for (i, g) in s.grapheme_indices(true) {
         let size = g.width();
         if cells + size > width && i > start {
-            parts.push(&s[start..i]);
-            start = i;
-            cells = 0;
+            let (split, used) = boundary.take().unwrap_or((i, cells));
+            parts.push(&s[start..split]);
+            start = split;
+            cells -= used;
+            if cells + size > width && i > start {
+                parts.push(&s[start..i]);
+                start = i;
+                cells = 0;
+            }
         }
         cells += size;
+        if g.chars().all(char::is_whitespace) {
+            boundary = Some((i + g.len(), cells));
+        }
     }
     parts.push(&s[start..]);
     parts
@@ -524,5 +592,6 @@ mod tests {
             vec!["ab", "東", "京e\u{301}"]
         );
         assert_eq!(super::wrap("", 4), vec![""]);
+        assert_eq!(super::wrap("سلام دنیا", 7), vec!["سلام ", "دنیا"]);
     }
 }

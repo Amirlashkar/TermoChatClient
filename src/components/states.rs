@@ -32,6 +32,7 @@ pub struct Message {
     pub author: String,
     pub body: String,
     pub mine: bool,
+    pub attachment: Option<crate::server_talk::media::Item>,
 }
 
 pub fn clean(s: &str) -> String {

@@ -17,12 +17,12 @@ BINARY = ROOT / "target/debug/TermoChatClient"
 
 
 class Client:
-    def __init__(self, profile=""):
+    def __init__(self, profile="", downloads=""):
         self.screen = pyte.Screen(90, 25)
         self.stream = pyte.Stream(self.screen)
         self.proc = pexpect.spawn(
             str(BINARY), cwd=str(ROOT), encoding="utf-8", dimensions=(25, 90),
-            env={**os.environ, "TERM": "xterm-256color", "TERMO_PROFILE": profile,
+            env={**os.environ, "TERM": "xterm-256color", "TERMO_PROFILE": profile, "TERMO_DOWNLOAD_DIR": downloads,
                  "TERMO_HOST": "http://127.0.0.1:8000", "NO_PROXY": "127.0.0.1"},
         )
 

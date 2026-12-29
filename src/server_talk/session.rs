@@ -14,7 +14,7 @@ pub struct Session {
     pub token: Option<String>,
     pub username: String,
     profile: Option<String>,
-    client: Client,
+    pub(super) client: Client,
 }
 
 #[derive(Debug)]

@@ -8,6 +8,7 @@ use tungstenite::{
 pub enum Event {
     Ready,
     Incoming(String),
+    Media(super::media::Item),
     Sent(String),
     Closed(String),
 }
@@ -91,6 +92,11 @@ fn pump(
         }
         match socket.read() {
             Ok(Message::Text(text)) => tx.send(Event::Incoming(text.to_string()))?,
+            Ok(Message::Binary(data)) => {
+                if let Some(m) = super::media::Item::from_event(&data) {
+                    tx.send(Event::Media(m))?;
+                }
+            }
             Ok(Message::Close(_)) => {
                 let _ = socket.flush();
                 tx.send(Event::Closed("Room closed by server".into()))?;

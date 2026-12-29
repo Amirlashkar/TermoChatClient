@@ -13,3 +13,5 @@ crossbeam-channel = "0.5.14"
 tungstenite = { version = "0.26.2", features = ["native-tls"] }
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
+libloading = "0.8.9"
+serde = { version = "1", features = ["derive"] }

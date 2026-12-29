@@ -59,7 +59,14 @@ pub fn key_bindings(app: &mut App, key: KeyEvent) {
                 Enter if app.form.index + 1 < count => app.form.index += 1,
                 Enter => app.submit(),
                 Char(' ') | Right | Left if app.form.toggle() => app.form.public = !app.form.public,
-                _ if !app.form.toggle() => app.form.fields[app.form.index].key(key),
+                _ if !app.form.toggle() => {
+                    let mode = if app.form.hidden(app.form.index) {
+                        Default::default()
+                    } else {
+                        app.rtl
+                    };
+                    app.form.fields[app.form.index].key(key, mode)
+                }
                 _ => {}
             }
         }
@@ -74,7 +81,7 @@ pub fn key_bindings(app: &mut App, key: KeyEvent) {
                 }
                 Char('n') if app.typing && ctrl => app.draft.insert("\n", true),
                 Enter if app.typing => app.send(),
-                _ if app.typing => app.draft.key(key),
+                _ if app.typing => app.draft.key(key, app.rtl),
                 Tab | BackTab if app.socket.is_some() => app.typing = true,
                 Esc if app.active.is_some() => app.leave(),
                 Up if count > 0 => app.selected = (app.selected + count - 1) % count,

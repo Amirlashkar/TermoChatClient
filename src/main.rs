@@ -1,4 +1,5 @@
 mod components;
+mod rtl;
 mod server_talk;
 mod tui;
 

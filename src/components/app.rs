@@ -49,6 +49,8 @@ pub struct App {
     pub status: String,
     pub error: bool,
     pub theme: usize,
+    pub rtl: crate::rtl::Mode,
+    pub transfer: Option<crate::server_talk::media::Job>,
     pub clock: Instant,
     pub pending: Option<(Task, Receiver<Reply>)>,
 }
@@ -74,9 +76,17 @@ impl App {
             status: String::new(),
             error: false,
             theme: 0,
+            rtl: Default::default(),
+            transfer: None,
             clock: Instant::now(),
             pending: None,
         };
+        match crate::rtl::Mode::parse(
+            &std::env::var("TERMO_RTL_MODE").unwrap_or_else(|_| "auto".into()),
+        ) {
+            Ok(mode) => app.rtl = mode,
+            Err(e) => app.fail(e),
+        }
         if app.session.token.is_some() {
             app.call(Task::Resume, Method::GET, "/users/ping", Value::Null);
         }
@@ -376,6 +386,7 @@ impl App {
         self.typing = true;
     }
     pub fn leave(&mut self) {
+        self.transfer = None;
         self.socket = None;
         self.active = None;
         self.typing = false;
@@ -389,17 +400,25 @@ impl App {
         if self.draft.text.trim().is_empty() {
             return;
         }
+        if self.draft.text.starts_with('/') && !self.draft.text.starts_with("//") {
+            return self.command();
+        }
         let Some(socket) = self.socket.as_ref().filter(|s| s.ready) else {
             return self.fail("Wait for a live connection");
         };
-        let text = format!("{}: {}", self.session.username, self.draft.text);
+        let raw = self
+            .draft
+            .text
+            .strip_prefix('/')
+            .unwrap_or(&self.draft.text);
+        let text = format!("{}: {}", self.session.username, raw);
         if socket.outgoing.try_send(text).is_err() {
             return self.fail("Could not queue message. Try again.");
         }
         self.draft = Editor::default();
         self.scroll = 0;
     }
-    fn add_message(&mut self, text: &str, mine: bool) {
+    pub(super) fn add_message(&mut self, text: &str, mine: bool) {
         let (name, body) = text.split_once(": ").unwrap_or(("Guest", text));
         let body = body.split('\n').map(clean).collect::<Vec<_>>().join("\n");
         let s = SystemTime::now()
@@ -407,10 +426,8 @@ impl App {
             .unwrap_or_default()
             .as_secs();
         let time = format!("{:02}:{:02}", (s / 3600) % 24, (s / 60) % 60);
-        if self.messages.len() >= 300 {
-            self.messages.pop_front();
-        }
-        self.messages.push_back(Message {
+        self.push_message(Message {
+            attachment: None,
             author: clean(name),
             time,
             body,
@@ -418,7 +435,15 @@ impl App {
         });
     }
 
+    pub(super) fn push_message(&mut self, m: Message) {
+        if self.messages.len() >= 300 {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(m);
+    }
+
     pub fn poll(&mut self) {
+        self.poll_transfer();
         // Keep receiving while the user is in a dialog or editing a draft.
         for _ in 0..64 {
             let Some(ws) = &mut self.socket else {
@@ -430,14 +455,17 @@ impl App {
                     self.note("Connected");
                 }
                 Ok(Signal::Sent(text)) => self.add_message(&text, true),
+                Ok(Signal::Media(m)) => self.attachment(m, false),
                 Ok(Signal::Incoming(text)) => self.add_message(&text, false),
                 Ok(Signal::Closed(reason)) => {
+                    self.transfer = None;
                     self.socket = None;
                     self.typing = false;
                     self.fail(format!("{reason} · Enter to retry"));
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
+                    self.transfer = None;
                     self.socket = None;
                     self.typing = false;
                     self.fail("Disconnected · Enter to retry");
@@ -491,6 +519,7 @@ pub fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io::Res
     while !app.exit {
         // Idle rooms do not need to re-wrap the message history on every tick.
         if dirty
+            || app.transfer.is_some()
             || app.pending.is_some()
             || app.screen == Screen::Welcome
             || app

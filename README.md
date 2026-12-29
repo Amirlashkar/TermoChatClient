@@ -15,6 +15,48 @@ cargo run --locked
 
 No client configuration is required for `http://127.0.0.1:8000`. Use a UTF-8 terminal with at least 44 columns and 16 rows. At 68 columns or more, the room list and chat appear side by side. At smaller sizes, use **Tab** to switch between them.
 
+## Termux on Android
+
+Keep the source in your Termux home directory. Install the Rust toolchain, build dependencies and FriBidi. Run `termux-setup-storage` once if you want to send files from Android shared storage.
+
+```bash
+pkg install rust clang make pkg-config openssl fribidi termux-tools
+termux-setup-storage
+cd ~/TermoChatClient
+export TERMO_HOST="http://100.85.42.17:8000"
+cargo run --locked
+```
+
+Replace the example address with your Mac's Tailscale IP. Use the complete URL including scheme and port. The client chooses WS or WSS from the scheme. Use a trusted network. The server's default HTTP listener also accepts connections outside Tailscale if the firewall permits them.
+
+### Persian and Arabic
+
+The default `TERMO_RTL_MODE=auto` chooses software rendering for Termux and native rendering on macOS. Software mode loads the FriBidi shared library in the client process. It shapes and orders the displayed text, including drafts, usernames and room names. Messages and edits stay in logical Unicode order. The client wraps message text before applying the visual transformation to each line. Arrow keys move between visual positions, while Backspace removes the preceding logical grapheme. Mixed-direction boundaries and ligatures may share a cursor cell.
+
+Inside a live room, type `/rtl` to see the active mode. Use `/rtl software`, `/rtl native` or `/rtl auto` to switch for the current run. If Termux reports that FriBidi is unavailable, install `fribidi` and restart the client. On Mac, use `brew install fribidi` only if you want to try software mode. To make a choice persistent, put `TERMO_RTL_MODE=software` or `TERMO_RTL_MODE=native` in the client's own `.env`.
+
+### Send photos and videos
+
+Update the server first, join a room and wait for **LIVE**. Type commands in the message field and press Enter. Paths can include spaces. The client expands a leading `~/`. On Termux, grant storage access before using `~/storage`.
+
+| Command | Action |
+| --- | --- |
+| `/send ~/storage/downloads/photo.jpg` | Upload an Android image |
+| `/send ~/Movies/Short clip.mp4` | Upload a video from a Mac |
+| `/media` | Show up to 20 recent attachments, including ones sent while you were away |
+| `/media 42` | Show files older than ID 42 |
+| `/download 42` | Save a copy locally |
+| `/open 42` | Download a new copy and ask the device viewer to open it |
+| `/cancel` | Stop the local transfer. A completed server upload remains available. |
+| `/help` | Show commands |
+| `//example` | Send a literal message starting with a slash |
+
+Attachment cards show the server ID, name, size, date and commands. The status bar shows progress while you continue typing. One transfer can run at a time. Leaving a room stops the local transfer. Only open media from people you trust.
+
+The supported formats are JPEG, PNG, GIF, WebP, MP4, QuickTime MOV and WebM. Limits are **32 MiB per file** and **256 MiB per room**. All connected participants can browse previous uploads. Files remain on the server after a room rename and are removed when the room is deleted.
+
+Downloads go to `~/TermoChatDownloads` by default. To use Android's Downloads folder, set `TERMO_DOWNLOAD_DIR=~/storage/downloads/TermoChat` in the client configuration after granting storage permission. Saved names use the ID and detected type, with a suffix for duplicates. The viewer command is `termux-open` on Android, `open` on macOS and `xdg-open` on Linux. Incoming files never open automatically.
+
 ## First conversation
 
 1. Press **s** to create an account. Use a throwaway password and a made-up question and answer. Press **Enter** to move through fields and submit. Enter your password again on the login screen.
@@ -32,7 +74,7 @@ No client configuration is required for `http://127.0.0.1:8000`. Use a UTF-8 ter
 | New room | Space or ← / → | Toggle Public and Unlisted on the visibility field |
 | Rooms | ↑ / ↓, Home / End | Select a room or jump to the first or last |
 | Rooms | Enter | Join or retry the selected room |
-| Rooms | c / e / d | Create, rename or delete. Deletion requires **y** to confirm |
+| Rooms | c / e / d | Create, rename or delete. Deletion removes stored attachments and requires **y** to confirm |
 | Rooms | i / j | Show the selected room ID / join by ID |
 | Rooms | / or r | Find by name or refresh |
 | Rooms | u / p / o | Change username, change password or log out |
@@ -89,3 +131,6 @@ python3 -m venv .venv
 .venv/bin/python -m pip install pexpect pyte
 .venv/bin/python tests/two_clients.py
 ```
+
+
+To test the media workflow, install FFmpeg and the FriBidi shared library on the test machine. After the steps above, run `.venv/bin/python tests/media_clients.py`. It uses generated test media, compares downloaded bytes, verifies Persian rendering and checks room history after rename. A stand-in viewer records the file path without opening any GUI. This test simulates Termux detection on a Unix terminal.
