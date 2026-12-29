@@ -309,11 +309,7 @@ fn launch(file: &Path, android: bool) -> io::Result<()> {
     if android {
         // Use the canonical shared-storage path, never Termux's private path.
         let uri = file_uri(file);
-        let am = if cfg!(target_os = "android") {
-            "/system/bin/am"
-        } else {
-            "am" // Enables the simulated Termux integration test on Unix.
-        };
+        let am = "am";
         let output = Command::new(am)
             .args(["start", "-a", "android.intent.action.VIEW", "-d"])
             .arg(uri)
@@ -332,7 +328,17 @@ fn launch(file: &Path, android: bool) -> io::Result<()> {
             || lower.contains("permission denial")
             || lower.contains("unable to resolve")
         {
-            return Err(io::Error::other(details.trim().to_owned()));
+        let message = details
+            .lines()
+            .map(str::trim)
+            .find(|line| {
+                line.contains("Exception")
+                    || line.starts_with("Error")
+                    || line.contains("Permission Denial")
+            })
+            .unwrap_or("Android could not open the media viewer");
+
+        return Err(io::Error::other(message.chars().take(200).collect::<String>()));
         }
         return Ok(());
     }
