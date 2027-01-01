@@ -126,6 +126,8 @@ pub struct Form {
     pub fields: Vec<Editor>,
     pub index: usize,
     pub public: bool,
+    /// Extra boolean toggles (room options, create password switch)
+    pub flags: Vec<bool>,
 }
 
 impl Form {
@@ -137,12 +139,22 @@ impl Form {
                 &["Username", "Password", "Question", "Answer"],
             ),
             Login => ("Log in", &["Username", "Password"]),
-            Create => ("New room", &["Room name", "Visibility"]),
+            Create => (
+                "New room",
+                &["Room name", "Visibility", "History", "Members", "Password"],
+            ),
             Rename => ("Rename room", &["New name"]),
             Username => ("Change username", &["New username"]),
             Password => ("Change password", &["Current", "New password"]),
             Join => ("Join by invite", &["Room ID"]),
             Find => ("Find a room", &["Name contains"]),
+            Direct => ("Direct chat", &["User hash"]),
+            Block => ("Block / unblock user", &["User hash"]),
+            RoomPassword => ("Room password", &["Password"]),
+            RoomOptions => (
+                "Room options",
+                &["History", "Members", "Room password", "Kick user hash"],
+            ),
         };
         Self {
             kind,
@@ -151,15 +163,29 @@ impl Form {
             fields: (0..labels.len()).map(|_| Editor::default()).collect(),
             index: 0,
             public: true,
+            flags: vec![true, true, false],
         }
     }
+    /// Index of the toggles for this form (Create: 1..=3, RoomOptions: 0..=1)
     pub fn toggle(&self) -> bool {
-        self.kind == Kind::Create && self.index == 1
+        matches!(self.kind, Kind::Create) && (1..=3).contains(&self.index)
+            || (self.kind == Kind::RoomOptions && self.index < 2)
+    }
+    pub fn toggle_index(&self) -> usize {
+        match self.kind {
+            Kind::Create => self.index.saturating_sub(2),
+            _ => self.index,
+        }
     }
     pub fn hidden(&self, i: usize) -> bool {
         matches!(
             (self.kind, i),
-            (Kind::Login, 1) | (Kind::SignUp, 1 | 3) | (Kind::Password, _)
+            (Kind::Login, 1)
+                | (Kind::SignUp, 1 | 3)
+                | (Kind::Password, _)
+                | (Kind::RoomPassword, _)
+                | (Kind::Create, 4)
+                | (Kind::RoomOptions, 2)
         )
     }
     pub fn value(&self, i: usize) -> &str {
@@ -171,3 +197,6 @@ impl Form {
         }
     }
 }
+
+pub fn password_score(p: &str) -> usize { [p.len() >= 8 && p.len() <= 72, p.chars().any(char::is_uppercase), p.chars().any(char::is_lowercase), p.chars().any(|c| c.is_numeric()), p.chars().any(|c| !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control())].into_iter().filter(|x| *x).count() }
+pub fn strong_password(p: &str) -> bool { password_score(p)==5 }

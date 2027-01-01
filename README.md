@@ -23,11 +23,11 @@ Keep the source in your Termux home directory. Install the Rust toolchain, build
 pkg install rust clang make pkg-config openssl fribidi termux-tools
 termux-setup-storage
 cd ~/TermoChatClient
-export TERMO_HOST="http://100.85.42.17:8000"
+export TERMO_HOST="https://your-server:8000"
 cargo run --locked
 ```
 
-Replace the example address with your Mac's Tailscale IP. Use the complete URL including scheme and port. The client chooses WS or WSS from the scheme. Use a trusted network. The server's default HTTP listener also accepts connections outside Tailscale if the firewall permits them.
+Replace the example address with your server's address. Use the complete URL including scheme and port. The client chooses WS or WSS from the scheme. Plain `http://` is accepted only for loopback addresses; TLS must be terminated on the server or a reverse proxy.
 
 ### Persian and Arabic
 
@@ -100,7 +100,7 @@ The public list never includes unlisted rooms. Their shortcuts last for the curr
 
 ## Configuration and sessions
 
-Copy `.env.example` to `.env` in this folder if you want to change the defaults. The legacy `HOST` setting also works when it contains a URL and `TERMO_HOST` is unset. HTTP uses WS. HTTPS uses WSS and requires an appropriate TLS endpoint.
+Copy `.env.example` to `.env` in this folder if you want to change the defaults. The legacy `HOST` setting also works when it contains a URL and `TERMO_HOST` is unset. HTTP uses WS. HTTPS uses WSS and requires an appropriate TLS endpoint. A non-loopback `http://` host is refused.
 
 The default client keeps its token in memory. To remember a login between runs, choose a profile. For example, in a Unix shell run
 
@@ -113,7 +113,7 @@ Use the same profile to resume. Each named profile writes a plaintext token and 
 ## Troubleshooting
 
 - If the server is unreachable, check `TERMO_HOST` and make sure the Go process is running. Start the server from its own directory.
-- If a room goes offline, press **r** to refresh and **Enter** to reconnect. If the owner renamed an unlisted room, ask for the new ID. If the session expired, log in again.
+- If a room goes offline, press **r** to refresh and **Enter** to reconnect. If the session expired, log in again.
 - If you see a room ID error after creation, use the bundled server. The earlier API did not return this field.
 - If a terminal closes unexpectedly in raw mode, run `reset` in that terminal.
 

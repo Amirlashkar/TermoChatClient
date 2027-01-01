@@ -23,12 +23,21 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Task {
-    CheckName,
     Resume,
     Refresh,
     Submit(Kind),
     Delete,
     Logout,
+    Unread,
+    Directs,
+    RoomInfo,
+    RoomPassCheck,
+    BlockToggle,
+    Options,
+    Lookup,
+    Blocks,
+    Kick,
+    MyRooms,
 }
 
 pub struct App {
@@ -52,7 +61,11 @@ pub struct App {
     pub rtl: crate::rtl::Mode,
     pub transfer: Option<crate::server_talk::media::Job>,
     pub clock: Instant,
+    last_unread: Instant,
     pub pending: Option<(Task, Receiver<Reply>)>,
+    pub join_with_password: Option<String>,
+    pub blocks: Vec<String>,
+    pub lookup_hash: Option<String>,
 }
 
 impl App {
@@ -79,7 +92,11 @@ impl App {
             rtl: Default::default(),
             transfer: None,
             clock: Instant::now(),
+            last_unread: Instant::now(),
             pending: None,
+            join_with_password: None,
+            blocks: Vec::new(),
+            lookup_hash: None,
         };
         match crate::rtl::Mode::parse(
             &std::env::var("TERMO_RTL_MODE").unwrap_or_else(|_| "auto".into()),
@@ -108,6 +125,21 @@ impl App {
             if let Some(room) = self.rooms.get(self.selected) {
                 self.form.fields[0].insert(&room.name, false);
             }
+        }
+        if kind == Kind::RoomOptions {
+            let mut note = String::from("Room options");
+            if let Some(room) = self.rooms.get(self.selected) {
+                if let Some(o) = &room.options {
+                    self.form.flags[0] = o.show_history;
+                    self.form.flags[1] = o.show_members;
+                    if o.member_names.is_empty() {
+                        note = "Room options · no members yet".into();
+                    } else {
+                        note = format!("Members: {}", o.member_names.join(", "));
+                    }
+                }
+            }
+            self.note(note);
         }
     }
     pub fn back(&mut self) {
@@ -150,7 +182,13 @@ impl App {
         use Kind::*;
         let f = &self.form;
         for i in 0..f.fields.len() {
-            if f.kind == Create && i == 1 {
+            if f.kind == Create && (1..=3).contains(&i) {
+                continue;
+            }
+            if f.kind == Create && i == 4 {
+                continue;
+            }
+            if f.kind == RoomOptions {
                 continue;
             }
             if f.value(i).trim().is_empty() {
@@ -158,6 +196,7 @@ impl App {
                 return self.fail("Fill in the highlighted field");
             }
         }
+        if matches!(f.kind, SignUp | Password) && !super::forms::strong_password(f.value(1)) { return self.fail("Password needs 8–72 bytes, upper, lower, digit and symbol"); }
         let first = f.value(0);
         if matches!(f.kind, SignUp | Username | Create | Rename) && first.chars().count() > 255 {
             return self.fail("Names must be 255 characters or fewer");
@@ -179,7 +218,13 @@ impl App {
             Create => (
                 Method::POST,
                 "/rooms/build",
-                json!({"name":first,"is_public_str":f.public.to_string()}),
+                json!({
+                    "name":first,
+                    "is_public_str":f.public.to_string(),
+                    "show_history":f.flags[0],
+                    "show_members":f.flags[1],
+                    "password": f.value(4).to_string(),
+                }),
             ),
             Rename => {
                 let Some(room) = self.rooms.get(self.selected) else {
@@ -195,12 +240,11 @@ impl App {
                 if first == self.session.username {
                     return self.back();
                 }
-                // The original rename endpoint accepts an existing name.
                 return self.call(
-                    Task::CheckName,
-                    Method::POST,
-                    "/auth/uexist",
-                    json!({"show_name":first}),
+                    Task::Submit(Username),
+                    Method::PUT,
+                    "/users/rename",
+                    json!({"new_name":first}),
                 );
             }
             Password => (
@@ -208,6 +252,79 @@ impl App {
                 "/users/repass",
                 json!({"current_pass":first,"new_pass":f.value(1)}),
             ),
+            Direct => {
+                if !valid_id(first) {
+                    return self.fail("Paste a 64-character hexadecimal user hash");
+                }
+                self.lookup_hash = Some(first.to_lowercase());
+                return self.call(
+                    Task::Lookup,
+                    Method::POST,
+                    "/users/lookup",
+                    json!({"hash": first.to_lowercase()}),
+                );
+            }
+            Block => {
+                if !valid_id(first) {
+                    return self.fail("Paste a 64-character hexadecimal user hash");
+                }
+                let target = first.to_lowercase();
+                if self.blocks.contains(&target) {
+                    return self.call(
+                        Task::BlockToggle,
+                        Method::DELETE,
+                        "/users/unblock",
+                        json!({"hash": target}),
+                    );
+                }
+                return self.call(
+                    Task::BlockToggle,
+                    Method::POST,
+                    "/users/block",
+                    json!({"hash": target}),
+                );
+            }
+            RoomPassword => {
+                let Some(room) = self.rooms.get(self.selected).cloned() else {
+                    return self.fail("Select a room first");
+                };
+                self.join_with_password = Some(first.to_string());
+                return self.call(
+                    Task::RoomPassCheck,
+                    Method::POST,
+                    "/rooms/password",
+                    json!({"hash": room.hash, "password": first}),
+                );
+            }
+            RoomOptions => {
+                let Some(room) = self.rooms.get(self.selected).cloned() else {
+                    return self.fail("Select a room first");
+                };
+                let kick = self.form.value(3).trim().to_string();
+                if !kick.is_empty() {
+                    if !valid_id(&kick) {
+                        return self.fail("Kick needs a 64-character user hash");
+                    }
+                    return self.call(
+                        Task::Kick,
+                        Method::POST,
+                        "/rooms/kick",
+                        json!({"hash": room.hash, "user": kick.to_lowercase()}),
+                    );
+                }
+                let mut body = json!({
+                    "hash": room.hash,
+                    "show_history": self.form.flags[0],
+                    "show_members": self.form.flags[1],
+                });
+                let pw = self.form.value(2);
+                if pw == "-" {
+                    body["password"] = json!("");
+                } else if !pw.is_empty() {
+                    body["password"] = json!(pw);
+                }
+                return self.call(Task::Options, Method::PUT, "/rooms/options", body);
+            }
             Find => {
                 let query = first.to_lowercase();
                 let Some(i) = self
@@ -233,6 +350,10 @@ impl App {
                         name: format!("Invite {}", &hash[..8]),
                         hash,
                         public: false,
+                        direct: false,
+                        unread: 0,
+                        options: None,
+                        password: None,
                     });
                 }
                 self.back();
@@ -246,13 +367,8 @@ impl App {
         use Kind::*;
         let data = match reply {
             Err(e) => {
-                if task == Task::CheckName && e.message == "No such user" {
-                    return self.call(
-                        Task::Submit(Username),
-                        Method::PUT,
-                        "/users/rename",
-                        json!({"new_name":self.form.value(0)}),
-                    );
+                if task == Task::Submit(Username) && e.message.contains("already used") {
+                    return self.fail("Username is already taken");
                 }
                 if task == Task::Logout || e.expired || task == Task::Resume {
                     self.clear();
@@ -265,10 +381,161 @@ impl App {
             Ok(d) => d,
         };
         match task {
-            Task::CheckName => self.fail("Username is already taken"),
             Task::Resume => {
                 self.back();
                 self.refresh();
+            }
+            Task::Unread => {
+                if let Some(counts) = data.get("counts").and_then(|c| c.as_object()) {
+                    for room in &mut self.rooms {
+                        room.unread = counts
+                            .get(&room.hash)
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0) as u32;
+                    }
+                }
+                if let Some(room) = self.active.as_ref() {
+                    let active_hash = room.hash.clone();
+                    let _ = active_hash;
+                }
+                self.call(Task::Directs, Method::GET, "/rooms/direct", Value::Null);
+            }
+            Task::Directs => {
+                if let Some(chats) = data.get("chats").and_then(|c| c.as_array()) {
+                    for chat in chats {
+                        let Some(hash) = chat["hash"].as_str().filter(|h| valid_id(h)) else {
+                            continue;
+                        };
+                        let name = clean(chat["name"].as_str().unwrap_or("direct"));
+                        if let Some(existing) = self.rooms.iter_mut().find(|r| r.hash == hash) {
+                            existing.direct = true;
+                            existing.name = name;
+                        } else {
+                            self.rooms.push(Room {
+                                name,
+                                hash: hash.into(),
+                                public: false,
+                                direct: true,
+                                unread: 0,
+                                options: None,
+                                password: None,
+                            });
+                        }
+                    }
+                }
+                if self.rooms.get(self.selected).is_some_and(|r| r.options.is_none()) {
+                    let body = self.rooms.get(self.selected).map(|r| json!({"hash": r.hash}));
+                    if let Some(body) = body {
+                        self.call(Task::RoomInfo, Method::GET, "/rooms/info", body);
+                    }
+                } else { self.call(Task::Blocks, Method::GET, "/users/blocks", Value::Null); }
+            }
+            Task::RoomInfo => {
+                if let Some(room) = self.rooms.get_mut(self.selected) {
+                    let names = data["member_names"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str())
+                                .map(clean)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    room.options = Some(super::states::RoomOptions {
+                        is_owner: data["is_owner"].as_bool().unwrap_or(false),
+                        show_history: data["show_history"].as_bool().unwrap_or(true),
+                        show_members: data["show_members"].as_bool().unwrap_or(true),
+                        has_password: data["has_password"].as_bool().unwrap_or(false),
+                        member_names: names.into_iter().zip(data["member_hashes"].as_array().into_iter().flatten()).map(|(name,hash)| format!("{} [{}]",name,hash.as_str().unwrap_or(""))).collect(),
+                    });
+                }
+                self.note("Room details loaded");
+                self.call(Task::Blocks, Method::GET, "/users/blocks", Value::Null);
+            }
+            Task::RoomPassCheck => {
+                let Some(room) = self.rooms.get(self.selected).cloned() else {
+                    return;
+                };
+                let pw = self.join_with_password.take();
+                if let Some(r) = self.rooms.get_mut(self.selected) {
+                    r.password = pw.clone();
+                }
+                let mut room = room;
+                room.password = pw.clone();
+                return self.join_room(room, pw);
+            }
+            Task::Kick => {
+                self.note("Member removed");
+                if let Some(room) = self.rooms.get(self.selected) {
+                    let body = json!({"hash": room.hash});
+                    return self.call(Task::RoomInfo, Method::GET, "/rooms/info", body);
+                }
+            }
+            Task::MyRooms => {
+                if let Some(list) = data.get("rooms").and_then(|r| r.as_array()) {
+                    for entry in list {
+                        let Some(hash) = entry["hash"].as_str().filter(|h| valid_id(h)) else {
+                            continue;
+                        };
+                        let kind = entry["kind"].as_str().unwrap_or("room");
+                        let public = entry["public"].as_bool().unwrap_or(false);
+                        let name = clean(entry["name"].as_str().unwrap_or("room"));
+                        if let Some(existing) = self.rooms.iter_mut().find(|r| r.hash == hash) {
+                            existing.direct = kind == "dm";
+                            if kind != "dm" {
+                                existing.name = name;
+                            }
+                        } else if kind == "room" {
+                            self.rooms.push(Room {
+                                name,
+                                hash: hash.into(),
+                                public,
+                                direct: false,
+                                unread: 0,
+                                options: None,
+                                password: None,
+                            });
+                        }
+                    }
+                }
+                self.call(Task::Directs, Method::GET, "/rooms/direct", Value::Null);
+            }
+            Task::Lookup => {
+                let name = clean(data["name"].as_str().unwrap_or("direct"));
+                self.note(format!("Found @{name}"));
+                let hash = self.lookup_hash.take().unwrap_or_default();
+                return self.call(Task::Submit(Direct), Method::POST, "/rooms/direct/open", json!({"hash": hash}));
+            }
+            Task::Blocks => {
+                self.blocks = data["hashes"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str())
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.note(format!("{} blocked user(s)", self.blocks.len()));
+            }
+            Task::BlockToggle => {
+                self.note("Block list updated");
+                return self.call(Task::Blocks, Method::GET, "/users/blocks", Value::Null);
+            }
+            Task::Options => {
+                let Some(room) = self.rooms.get(self.selected).cloned() else {
+                    return;
+                };
+                if let Some(room_mut) = self.rooms.get_mut(self.selected) {
+                    if let Some(opts) = room_mut.options.as_mut() {
+                        opts.show_history = data["show_history"].as_bool().unwrap_or(opts.show_history);
+                        opts.show_members = data["show_members"].as_bool().unwrap_or(opts.show_members);
+                        opts.has_password = data["has_password"].as_bool().unwrap_or(opts.has_password);
+                    }
+                }
+                let _ = room;
+                self.back();
+                self.note("Room options updated");
             }
             Task::Logout => {
                 self.clear();
@@ -291,6 +558,7 @@ impl App {
                 if self.error || self.status.is_empty() {
                     self.note("Room list updated");
                 }
+                self.call(Task::MyRooms, Method::GET, "/rooms/my", Value::Null);
             }
             Task::Delete => {
                 let room = self.rooms.remove(self.selected);
@@ -341,6 +609,10 @@ impl App {
                             name: first,
                             hash: hash.into(),
                             public,
+                            direct: false,
+                            unread: 0,
+                            options: None,
+                            password: None,
                         });
                         self.back();
                         if !public {
@@ -354,10 +626,33 @@ impl App {
                         self.note("Username updated");
                     }
                     Password => {
-                        self.back();
-                        self.note("Password changed");
+                        self.session.token = None;
+                        self.session.username.clear();
+                        self.clear();
+                        let _ = self.session.save();
+                        self.note("Password changed · log in again");
                     }
-                    Find | Join => unreachable!(),
+                    Direct => {
+                        let Some(hash) = data["hash"].as_str().filter(|s| valid_id(s)) else {
+                            return self.fail("Server did not return a chat ID");
+                        };
+                        let name = clean(data["name"].as_str().unwrap_or("direct"));
+                        if !self.rooms.iter().any(|r| r.hash == hash) {
+                            self.rooms.push(Room {
+                                name,
+                                hash: hash.into(),
+                                public: false,
+                                direct: true,
+                                unread: 0,
+                                options: None,
+                                password: None,
+                            });
+                        }
+                        self.selected = self.rooms.iter().position(|r| r.hash == hash).unwrap_or(0);
+                        self.back();
+                        self.note("Direct chat ready");
+                    }
+                    Find | Join | Block | RoomPassword | RoomOptions => unreachable!(),
                 }
             }
         }
@@ -372,6 +667,14 @@ impl App {
         let Some(room) = self.rooms.get(self.selected).cloned() else {
             return self.fail("Create a room with c or use j for an invite");
         };
+        if room.options.as_ref().is_some_and(|o| o.has_password) && room.password.is_none() {
+            return self.open(Kind::RoomPassword);
+        }
+        let pw = room.password.clone();
+        self.join_room(room, pw);
+    }
+
+    pub fn join_room(&mut self, room: Room, password: Option<String>) {
         let Some(token) = self.session.token.clone() else {
             return;
         };
@@ -380,7 +683,12 @@ impl App {
             self.active = Some(room.clone());
         }
         if self.socket.is_none() {
-            self.socket = Some(Socket::start(self.session.host.clone(), token, room.hash));
+            self.socket = Some(Socket::start(
+                self.session.host.clone(),
+                token,
+                room.hash.clone(),
+                password.or_else(|| room.password.clone()),
+            ));
             self.note("Connecting…");
         }
         self.typing = true;
@@ -444,6 +752,7 @@ impl App {
 
     pub fn poll(&mut self) {
         self.poll_transfer();
+        if self.session.token.is_some() && self.pending.is_none() && self.last_unread.elapsed() >= Duration::from_secs(5) { self.last_unread = Instant::now(); self.call(Task::Unread, Method::GET, "/rooms/unread", Value::Null); }
         // Keep receiving while the user is in a dialog or editing a draft.
         for _ in 0..64 {
             let Some(ws) = &mut self.socket else {
@@ -453,6 +762,7 @@ impl App {
                 Ok(Signal::Ready) => {
                     ws.ready = true;
                     self.note("Connected");
+                    self.call(Task::Unread, Method::GET, "/rooms/unread", Value::Null);
                 }
                 Ok(Signal::Sent(text)) => self.add_message(&text, true),
                 Ok(Signal::Media(m)) => self.attachment(m, false),
@@ -509,6 +819,10 @@ fn parse_rooms(data: &Value) -> Result<Vec<Room>, ()> {
                 name: clean(name.as_str().ok_or(())?),
                 hash: hash.as_str().filter(|s| valid_id(s)).ok_or(())?.into(),
                 public: true,
+                direct: false,
+                unread: 0,
+                options: None,
+                password: None,
             })
         })
         .collect()
@@ -634,6 +948,10 @@ mod tests {
             name: "demo".into(),
             hash: "a".repeat(64),
             public: true,
+            direct: false,
+            unread: 0,
+            options: None,
+            password: None,
         });
         a.active = Some(a.rooms[0].clone());
         a.typing = true;
@@ -664,6 +982,10 @@ mod tests {
             name: "secret".into(),
             hash: "a".repeat(64),
             public: false,
+            direct: false,
+            unread: 0,
+            options: None,
+            password: None,
         });
         a.finish(
             Task::Refresh,

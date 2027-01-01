@@ -58,7 +58,16 @@ pub fn key_bindings(app: &mut App, key: KeyEvent) {
                 BackTab | Up => app.form.index = (app.form.index + count - 1) % count,
                 Enter if app.form.index + 1 < count => app.form.index += 1,
                 Enter => app.submit(),
-                Char(' ') | Right | Left if app.form.toggle() => app.form.public = !app.form.public,
+                Char(' ') | Right | Left if app.form.toggle() => {
+                    if app.form.kind == Kind::Create && app.form.index == 1 {
+                        app.form.public = !app.form.public;
+                    } else {
+                        let i = app.form.toggle_index();
+                        if i < app.form.flags.len() {
+                            app.form.flags[i] = !app.form.flags[i];
+                        }
+                    }
+                }
                 _ if !app.form.toggle() => {
                     let mode = if app.form.hidden(app.form.index) {
                         Default::default()
@@ -103,6 +112,15 @@ pub fn key_bindings(app: &mut App, key: KeyEvent) {
                 Char('u') => app.open(Kind::Username),
                 Char('p') => app.open(Kind::Password),
                 Char('o') => app.logout(),
+                Char('g') if count > 0 => app.open(Kind::RoomOptions),
+                Char('f') => app.open(Kind::Direct),
+                Char('m') => app.open(Kind::Direct),
+                Char('b') => {
+                    app.open(Kind::Block);
+                    if !app.blocks.is_empty() {
+                        app.note(format!("Blocked: {} · enter a hash to toggle", app.blocks.join(" ")));
+                    }
+                }
                 Char('?') | F(1) => app.screen = Screen::Help,
                 _ => {}
             }

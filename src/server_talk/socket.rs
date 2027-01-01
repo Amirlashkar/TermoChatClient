@@ -20,11 +20,11 @@ pub struct Socket {
 }
 
 impl Socket {
-    pub fn start(host: String, token: String, hash: String) -> Self {
+    pub fn start(host: String, token: String, hash: String, password: Option<String>) -> Self {
         let (tx, events) = bounded(128);
         let (outgoing, rx) = bounded(16);
         thread::spawn(move || {
-            if let Err(e) = pump(host, token, hash, rx, &tx) {
+            if let Err(e) = pump(host, token, hash, password, rx, &tx) {
                 let _ = tx.send(Event::Closed(format!("Disconnected · {e}")));
             }
         });
@@ -42,6 +42,7 @@ fn pump(
     host: String,
     token: String,
     hash: String,
+    password: Option<String>,
     rx: Receiver<String>,
     tx: &Sender<Event>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -53,6 +54,11 @@ fn pump(
         .headers_mut()
         .insert("Authorization", format!("Bearer {token}").parse()?);
     request.headers_mut().insert("X-Room-Hash", hash.parse()?);
+    if let Some(pw) = password {
+        request
+            .headers_mut()
+            .insert("X-Room-Password", pw.parse()?);
+    }
     let stream = url
         .socket_addrs(|| None)?
         .iter()
@@ -69,6 +75,7 @@ fn pump(
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(res))) => {
             return Err(match res.status().as_u16() {
                 401 => "Session expired. Press r to refresh.",
+                403 => "Room password required. Press Enter on the room to enter it.",
                 400 => "Check the room ID or refresh with r.",
                 _ => "Server refused the chat connection.",
             }

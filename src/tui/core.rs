@@ -13,33 +13,34 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const BASE: Color = Color::Rgb(13, 17, 30);
-const PANEL: Color = Color::Rgb(21, 27, 45);
-const LINE: Color = Color::Rgb(60, 77, 105);
-const DIM: Color = Color::Rgb(153, 170, 196);
-const TEXT: Color = Color::Rgb(232, 239, 250);
-const WARN: Color = Color::Rgb(255, 136, 135);
+const BASE: Color = Color::Rgb(14, 8, 6);
+const PANEL: Color = Color::Rgb(28, 16, 12);
+const LINE: Color = Color::Rgb(120, 62, 30);
+const DIM: Color = Color::Rgb(190, 140, 110);
+const TEXT: Color = Color::Rgb(255, 232, 196);
+const WARN: Color = Color::Rgb(255, 70, 60);
 #[derive(Clone, Copy)]
 struct Theme {
     key: Color,
     alt: Color,
     name: &'static str,
 }
+// Fire and heat: TermoChat is "termo" from temperature
 const THEMES: [Theme; 3] = [
     Theme {
-        key: Color::Rgb(87, 235, 203),
-        alt: Color::Rgb(192, 163, 255),
-        name: "Aurora",
+        key: Color::Rgb(255, 120, 20),
+        alt: Color::Rgb(255, 200, 40),
+        name: "Ember",
     },
     Theme {
-        key: Color::Rgb(255, 183, 99),
-        alt: Color::Rgb(255, 140, 183),
-        name: "Sorbet",
+        key: Color::Rgb(255, 60, 30),
+        alt: Color::Rgb(255, 150, 30),
+        name: "Flame",
     },
     Theme {
-        key: Color::Rgb(153, 246, 117),
-        alt: Color::Rgb(129, 206, 255),
-        name: "Arcade",
+        key: Color::Rgb(255, 200, 40),
+        alt: Color::Rgb(255, 90, 20),
+        name: "Heat",
     },
 ];
 
@@ -127,6 +128,9 @@ pub fn draw_ui(f: &mut Frame, app: &mut App) {
             "↑↓ Choose   Enter Open   F2 Theme   q Quit"
         }
         Screen::Form => {
+            if matches!(app.form.kind, Kind::Login) {
+                draw_fire(f, body, tick / 4, t);
+            }
             form(f, body, app, t);
             if app.form.toggle() {
                 "Space Toggle   Enter Create   Esc Cancel"
@@ -167,7 +171,17 @@ pub fn draw_ui(f: &mut Frame, app: &mut App) {
             f.render_widget(panel("Room invite".into(), t.key), a);
             let room = &app.rooms[app.selected];
             middle(f, inset(a, 2), 1, &app.rtl.text(&room.name), t.alt);
-            middle(f, a, 3, "Join with j and this room ID", DIM);
+            middle(
+                f,
+                a,
+                3,
+                if room.direct {
+                    "Direct chat · Enter to open"
+                } else {
+                    "Join with j and this room ID"
+                },
+                DIM,
+            );
             let id = inset(a, 2);
             for (i, chunk) in room.hash.as_bytes().chunks(id.width as usize).enumerate() {
                 middle(
@@ -231,6 +245,17 @@ fn welcome(f: &mut Frame, body: Rect, app: &App, t: Theme, tick: usize) {
         "·    C H A T    ✦"
     };
     middle(f, a, offset + 3, stars, t.alt);
+    let fire = fire_grid(tick / 4);
+    for (i, rowv) in fire.iter().enumerate() {
+        let spans: Vec<Span> = rowv
+            .iter()
+            .map(|(ch, heat)| Span::styled(ch.to_string(), Style::new().fg(fire_color(*heat)).bold()))
+            .collect();
+        f.render_widget(
+            Line::from(spans).centered(),
+            row(a, offset.saturating_sub(5) + i as u16),
+        );
+    }
     let box_area = center(Rect::new(a.x, a.y + offset + 5, a.width, 8), 40, 8);
     f.render_widget(panel("Welcome".into(), LINE), box_area);
     let eyes = if tick % 22 == 0 {
@@ -282,15 +307,27 @@ fn form(f: &mut Frame, body: Rect, app: &App, t: Theme) {
                 "◆ Unlisted"
             };
             f.render_widget(Line::from(mode).fg(t.key).bold(), input);
+        } else if (form.kind == Kind::RoomOptions && i < 2)
+            || (form.kind == Kind::Create && (2..=3).contains(&i))
+        {
+            let idx = form.toggle_index();
+            let on = form.flags.get(idx).copied().unwrap_or(false);
+            let mode = if on { "● On" } else { "○ Off" };
+            f.render_widget(Line::from(mode).fg(t.key).bold(), input);
         } else {
             editor(f, input, field, form.hidden(i), selected, app.rtl);
         }
     }
     let hint = match form.kind {
-        Kind::SignUp => "Use a demo password and made-up answer.",
+        Kind::SignUp | Kind::Password => match crate::components::forms::password_score(form.value(1)) { 5 => "Strength: high · requirements met", 3..=4 => "Strength: medium · add missing character types", _ => "Strength: low · 8–72 bytes, upper/lower/digit/symbol" },
         Kind::Join => "Paste all 64 characters of the ID.",
-        Kind::Create => "Unlisted rooms require the ID.",
-        Kind::Rename => "Renaming changes the invite ID.",
+
+        Kind::Rename => "Renaming preserves the invite ID.",
+        Kind::RoomOptions => "Space toggles · password '-' clears · last field kicks a hash.",
+        Kind::Create => "Space toggles history / members · password optional.",
+        Kind::RoomPassword => "Password is checked by the server.",
+        Kind::Direct => "Ask for the other user's hash first.",
+        Kind::Block => "Hash already blocked = unblock. Blocks both directions.",
         _ => "Enter on the last field to submit.",
     };
     middle(f, a, a.height - 2, hint, t.alt);
@@ -343,13 +380,15 @@ fn help(f: &mut Frame, body: Rect, t: Theme) {
         ("Ctrl+N", "Insert a new line"),
         ("Ctrl+W / U", "Erase word / clear"),
         ("u  p", "Username / password"),
+        ("m / f  b", "Direct chat by user hash / block"),
+        ("g", "Room options (owner)"),
         ("o  q", "Log out / quit"),
     ];
-    let a = center(body, 52, 15);
+    let a = center(body, 52, 17);
     f.render_widget(panel("Keyboard".into(), t.alt), a);
     for (i, (key, text)) in lines.iter().enumerate() {
         let line = Line::from(vec![format!("{key:14}").fg(t.key).bold(), (*text).fg(TEXT)]);
-        f.render_widget(line, inset(row(a, (a.height - 11) / 2 + i as u16), 2));
+        f.render_widget(line, inset(row(a, (a.height - 13) / 2 + i as u16), 2));
     }
 }
 
@@ -389,12 +428,19 @@ fn main_screen(f: &mut Frame, body: Rect, app: &mut App, t: Theme) {
                     && app.socket.as_ref().is_some_and(|s| s.ready);
                 let mark = if live {
                     "●"
+                } else if r.direct {
+                    "@"
                 } else if r.public {
                     "#"
                 } else {
                     "◆"
                 };
-                ListItem::new(format!(" {mark} {}", app.rtl.text(&r.name)))
+                let unread = if r.unread > 0 {
+                    format!(" ({})", r.unread)
+                } else {
+                    String::new()
+                };
+                ListItem::new(format!(" {mark} {}{unread}", app.rtl.text(&r.name)))
             });
             let style = if app.typing {
                 Style::new().bg(LINE).fg(TEXT)
@@ -583,8 +629,123 @@ fn wrap(s: &str, width: usize) -> Vec<&str> {
     parts
 }
 
+// Pixel fire: 7 rows x 13 columns, heat 0..=3 per cell
+const FIRE_W: usize = 13;
+const FIRE_H: usize = 7;
+
+fn fire_levels(tick: usize) -> [[u8; FIRE_W]; FIRE_H] {
+    // Base silhouette; each frame jitters the tips for a live burn
+    const BASE: [[u8; FIRE_W]; FIRE_H] = [
+        [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+        [0, 0, 0, 1, 2, 1, 0, 1, 2, 1, 0, 0, 0],
+        [0, 0, 1, 2, 3, 2, 1, 2, 3, 2, 1, 0, 0],
+        [0, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 1, 0],
+        [0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 2, 1, 0],
+        [0, 0, 1, 2, 3, 3, 3, 3, 3, 2, 1, 0, 0],
+        [0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 0, 0],
+    ];
+    let mut out = BASE;
+    let phase = tick % 8;
+    // Flicker the top tips and the side edges
+    let tips = [
+        (0usize, 4usize),
+        (0, 8),
+        (1, 3),
+        (1, 5),
+        (1, 7),
+        (1, 9),
+        (2, 2),
+        (2, 10),
+    ];
+    for (i, (r, c)) in tips.iter().enumerate() {
+        let bump = ((phase + i) % 3) as u8;
+        let v = BASE[*r][*c];
+        out[*r][*c] = if v == 0 {
+            if bump == 1 { 1 } else { 0 }
+        } else {
+            v.saturating_sub(1).max(1)
+        };
+        if bump == 2 && out[*r][*c] == 0 {
+            out[*r][*c] = 0;
+        }
+    }
+    // Embers rising along the edges in later frames
+    if phase % 2 == 0 {
+        let c = 2 + (tick / 2) % 9;
+        out[0][c] = 1;
+    }
+    if phase % 3 == 0 {
+        let c = 3 + (tick / 3) % 7;
+        if out[0][c] == 0 {
+            out[0][c] = 2;
+        }
+    }
+    out
+}
+
+fn fire_grid(tick: usize) -> [[(char, u8); FIRE_W]; FIRE_H] {
+    let levels = fire_levels(tick);
+    let mut grid = [[(' ', 0u8); FIRE_W]; FIRE_H];
+    for (r, row) in grid.iter_mut().enumerate() {
+        for (c, cell) in row.iter_mut().enumerate() {
+            let lv = levels[r][c];
+            let ch = match lv {
+                0 => ' ',
+                1 => '░',
+                2 => '▒',
+                _ => '█',
+            };
+            *cell = (ch, lv);
+        }
+    }
+    grid
+}
+
+fn fire_color(heat: u8) -> Color {
+    match heat {
+        0 => LINE,
+        1 => Color::Rgb(190, 40, 20),
+        2 => Color::Rgb(255, 110, 20),
+        _ => Color::Rgb(255, 215, 60),
+    }
+}
+
+fn draw_fire(f: &mut Frame, body: Rect, tick: usize, _t: Theme) {
+    let grid = fire_grid(tick);
+    let w = 44u16.min(body.width);
+    let x = body.x + body.width.saturating_sub(FIRE_W as u16) / 2;
+    let y = body.y;
+    for (r, rowv) in grid.iter().enumerate() {
+        let spans: Vec<Span> = rowv
+            .iter()
+            .map(|(ch, heat)| Span::styled(ch.to_string(), Style::new().fg(fire_color(*heat)).bold()))
+            .collect();
+        let rect = Rect::new(x, y + r as u16, FIRE_W as u16, 1);
+        if rect.bottom() <= body.bottom() && w > 0 {
+            f.render_widget(Line::from(spans), rect);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn welcome_has_fire_and_fire_colors() {
+        let mut app = crate::components::app::App::new().unwrap();
+        app.pending = None;
+        let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        term.draw(|f| draw_ui(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let text: String = buf.content.iter().map(|c| c.symbol()).collect();
+        assert!(text.contains('█') || text.contains('▒'), "no fire cells drawn: {text}");
+        let heats: Vec<Color> = buf.content.iter().map(|c| c.fg).collect();
+        assert!(heats.contains(&Color::Rgb(255, 215, 60)));
+        assert!(heats.contains(&Color::Rgb(255, 110, 20)));
+    }
+
     #[test]
     fn wraps_at_grapheme_boundaries() {
         assert_eq!(
